@@ -111,14 +111,52 @@ export interface PluginState {
     /**
      * Store a JSON value, at most 128 KB once encoded. With `ttlSeconds`, which
      * must be at least 60, it is forgotten after that many seconds.
+     *
+     * Two runs of a workflow can be going at once, and a `get` followed by a
+     * `set` can then lose a write. To count, remember an id, move a cursor or
+     * add to a list, use one of the operations below, which read and write in
+     * one step.
      */
     set(key: string, value: unknown, options?: { ttlSeconds?: number }): Promise<void>
     delete(key: string): Promise<void>
     /**
      * The keys under a prefix, each with when it expires (`null` for never).
-     * `complete` is false when there were more than one call returns.
+     * With `{ values: true }` each key comes with its value, at most 100 at a
+     * time; without, at most 1000. `complete` is false when there were more.
      */
-    list(prefix?: string): Promise<{ keys: Array<{ key: string; expiresAt: string | null }>; complete: boolean }>
+    list(
+        prefix?: string,
+        options?: { values?: boolean },
+    ): Promise<{ keys: Array<{ key: string; expiresAt: string | null; value?: unknown }>; complete: boolean }>
+    /**
+     * Add `by` (1 unless given) to a number and answer with the new total. A key
+     * that was never set counts from 0; one that holds something other than a
+     * number is refused.
+     */
+    increment(key: string, by?: number, options?: { ttlSeconds?: number }): Promise<number>
+    /**
+     * Store the value only if the key does not exist yet. `true` when this call
+     * stored it: "have I seen this id before?" without a race.
+     */
+    setIfAbsent(key: string, value: unknown, options?: { ttlSeconds?: number }): Promise<boolean>
+    /**
+     * Keep the larger of what is stored and `value`, and answer with it: a
+     * cursor or a last-seen time that a slower run cannot move back. Numbers
+     * compare as numbers, strings as strings (an ISO time compares correctly).
+     */
+    max<T extends number | string>(key: string, value: T, options?: { ttlSeconds?: number }): Promise<T>
+    /**
+     * Add an item to the end of a list and answer with its length. With
+     * `maxItems` the oldest items fall off the front.
+     */
+    append(key: string, item: unknown, options?: { maxItems?: number; ttlSeconds?: number }): Promise<number>
+    /**
+     * For anything the operations above cannot say: `fn` gets the current value
+     * (`null` when unset) and returns the new one, which is written only if no
+     * other run wrote in between; otherwise it is read and tried again. Return
+     * `undefined` to leave the value as it is. Answers with the value stored.
+     */
+    update<T = unknown>(key: string, fn: (current: any) => T | undefined | Promise<T | undefined>, options?: { ttlSeconds?: number }): Promise<T>
 }
 
 // ─── context.media ──────────────────────────────────────────────────────────
@@ -141,6 +179,47 @@ export interface PluginState {
  */
 export interface PluginMedia {
     run(operation: string, params: Record<string, unknown>): Promise<Record<string, unknown>>
+}
+
+// ─── context.ai ─────────────────────────────────────────────────────────────
+
+/** What VisualAutomate AI can do. */
+export type PluginAiTask =
+    | "ask"
+    | "extract"
+    | "classify"
+    | "summarize"
+    | "translate"
+    | "read-image"
+    | "transcribe"
+    | "make-image"
+
+/** What a call to VisualAutomate AI used and cost. */
+export interface PluginAiUsage {
+    /** Credits taken for this call, on top of the step itself. */
+    credits: number
+    neurons: number
+    /** The model that answered. */
+    model: string
+    inputTokens?: number
+    outputTokens?: number
+    /** Audio transcribed, in seconds. */
+    seconds?: number
+    /** One line for the run log. */
+    summary: string
+}
+
+/**
+ * VisualAutomate AI, charged to the account in credits.
+ *
+ * NOT FOR STEPS YOU BUILD. It is there in VisualAutomate's own modules and in
+ * the Code step a user writes on their own canvas. In a module published from
+ * the developer portal, which is what this SDK builds, `run` throws: the step
+ * would spend somebody's credits on AI they never asked for. Call a model's own
+ * API with fetch instead, with a key the user enters in a `secret` property.
+ */
+export interface PluginAi {
+    run(task: PluginAiTask, options: Record<string, unknown>): Promise<{ result: Record<string, unknown>; usage: PluginAiUsage }>
 }
 
 // ─── context.connections ────────────────────────────────────────────────────
@@ -221,6 +300,10 @@ export interface PluginContext {
     state: PluginState
     /** ffmpeg. Absent when the server has no sandbox or storage configured. */
     media?: PluginMedia
+    /**
+     * VisualAutomate AI. In a step you build it throws when called; see PluginAi.
+     */
+    ai: PluginAi
     /**
      * The accounts this step was configured with. Absent when it has none.
      *

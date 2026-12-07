@@ -42,7 +42,7 @@ If the user names an API, read its documentation for the exact endpoint, method,
 Pick the first one that can do the job:
 
 1. **Declared step, no request**: only reshapes what reached it (pick, rename, count, join). An `action` block with `outputs` only.
-2. **Declared step, one request**: one HTTP call built from the fields, with parts of the answer handed on. An `action` block with `request`. No code, no sandbox, one credit per run for the user, and a reviewer can read exactly what it does. Most app modules are this.
+2. **Declared step, one request**: one HTTP call built from the fields, with parts of the answer handed on. An `action` block with `request`. No code, no sandbox, and a reviewer can read exactly what it does. Most app modules are this.
 3. **Code step**: anything a single request cannot express: two calls combined, arithmetic, parsing, files, ffmpeg, npm packages, state. An `execute` function in `index.js`, run in a sandbox.
 
 A step that *starts* workflows when something new appears (a trigger) watches an account, so it is VisualAutomate's own to build, not yours.

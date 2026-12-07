@@ -59,6 +59,7 @@ The fields, by property name, with data bubbles already resolved. Types as in `m
 | `storage` | the account's files | always |
 | `state` | values that outlive one run, per workflow | always |
 | `media` | ffmpeg | only where the platform has it configured |
+| `ai` | VisualAutomate AI | **never in a step you build**: `context.ai.run` throws. Call a model's own API with `fetch` and the user's key |
 
 ### `context.storage`
 
@@ -84,9 +85,14 @@ Decode text with `new TextDecoder().decode(bytes)`.
 | `get(key)` | the value, or `null` if never set |
 | `set(key, value, { ttlSeconds? })` | any JSON value, at most 128 KB. `ttlSeconds` at least 60 |
 | `delete(key)` | |
-| `list(prefix?)` | `{ keys: [{ key, expiresAt }], complete }`: each key with when it expires (`null` for never); `complete` is false when there were more |
+| `list(prefix?, { values? })` | `{ keys: [{ key, expiresAt, value? }], complete }`: at most 1000 keys, or 100 with `values: true`; `complete` is false when there were more |
+| `increment(key, by?, { ttlSeconds? })` | adds `by` (1 unless given) and returns the new total; a key never set counts from 0 |
+| `setIfAbsent(key, value, { ttlSeconds? })` | stores only if the key is new; `true` when this call stored it |
+| `max(key, value, { ttlSeconds? })` | keeps the larger of what is stored and `value` (numbers or strings, e.g. ISO times) and returns it |
+| `append(key, item, { maxItems?, ttlSeconds? })` | adds to a list and returns its length; `maxItems` drops the oldest |
+| `update(key, fn, { ttlSeconds? })` | `fn(current)` returns the new value; retried if another run wrote in between. Return `undefined` to leave it |
 
-For cursors, seen-ids (keep them bounded: `seen.slice(-500)`), counters, short locks. Large data goes in storage, with its path in state.
+Two runs of a workflow can run at once, and a `get` followed by a `set` can then lose a write. Use the one-step operations: `setIfAbsent` for "seen this id before?", `increment` for counters, `max` for cursors, `append` for a bounded list of recent items. They refuse a value of the wrong type (`increment` on a key that holds text) rather than guessing. Large data goes in storage, with its path in state.
 
 ### `context.media`
 

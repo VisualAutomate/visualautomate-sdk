@@ -13,7 +13,7 @@
 
 import { spawnSync } from "node:child_process"
 
-import { RETIRED_TIERS, SANDBOX_TIERS } from "@visualautomate/plugin-sdk"
+import { DEFAULT_TIER, RETIRED_TIERS, SANDBOX_TIERS } from "@visualautomate/plugin-sdk"
 
 import { colourEnv, red, yellow } from "./colour"
 
@@ -74,7 +74,7 @@ export function forwardedFlags(flags: Record<string, string>): string[] {
 }
 
 export function tierOf(value: string | undefined): TierName {
-    if (!value) return SANDBOX_TIERS[0].id
+    if (!value) return DEFAULT_TIER
     if (value in TIERS) return value
     const now = RETIRED_TIERS[value]
     if (now) {

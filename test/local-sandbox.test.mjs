@@ -181,7 +181,7 @@ test("the container gets the tier's limits, no privileges and only the project",
     assert.doesNotMatch(explainExit(137, "high"), /--tier/, "there is no bigger tier to suggest")
     assert.equal(explainExit(1, "standard"), null, "a failed test explains itself")
 
-    assert.equal(tierOf(undefined), "standard")
+    assert.equal(tierOf(undefined), "light", "the platform's default machine")
     assert.throws(() => tierOf("huge"), /Unknown tier "huge"/)
 })
 
@@ -231,10 +231,11 @@ test("colour follows the terminal, and is carried into the container", async () 
 
 test("the tiers are the platform's, and a retired one runs as what replaced it", async () => {
     const { TIERS, tierOf } = await source("docker")
-    assert.deepEqual(Object.keys(TIERS), ["standard", "boosted", "high"])
+    assert.deepEqual(Object.keys(TIERS), ["light", "standard", "boosted", "high"])
+    assert.deepEqual([TIERS.light.cpus, TIERS.light.memory], ["0.25", "1g"])
     assert.deepEqual([TIERS.standard.cpus, TIERS.standard.memory], ["0.5", "4g"])
     assert.deepEqual([TIERS.high.cpus, TIERS.high.memory], ["2", "8g"])
-    assert.equal(tierOf(undefined), "standard")
+    assert.equal(tierOf(undefined), "light")
     assert.equal(tierOf("max"), "high")
     assert.throws(() => tierOf("huge"), /Unknown tier "huge"/)
 })

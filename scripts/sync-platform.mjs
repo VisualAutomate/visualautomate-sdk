@@ -10,12 +10,14 @@
  * nodemailer 10 on the platform and 6 here, a tier table one size out of date,
  * Node 24 there and 20 here.
  *
- * So they are read from checkouts of the platform (www.visualautomate.com) and
- * the developer portal (developers.visualautomate.com) and written out. Only
- * facts are copied, never the platform's code: this repository is public.
+ * So they are read from checkouts of the platform (www.visualautomate.com), its
+ * Workers (workers: the sandbox container and the state store) and the
+ * developer portal (developers.visualautomate.com) and written out. Only facts
+ * are copied, never the platform's code: this repository is public.
  *
  *     node --experimental-strip-types scripts/sync-platform.mjs \
- *         --www ../www.visualautomate.com --portal ../developers.visualautomate.com
+ *         --www ../www.visualautomate.com --workers ../workers \
+ *         --portal ../developers.visualautomate.com
  *
  * Node 22.6 or newer, to import the platform's TypeScript lists directly. Then
  * `npm run build && npm run skill:sync` and `npm test`.
@@ -31,9 +33,10 @@ const flag = (name) => {
 }
 const www = resolve(flag("www") ?? "../www.visualautomate.com")
 const portal = resolve(flag("portal") ?? "../developers.visualautomate.com")
-for (const dir of [www, portal]) {
+const workers = resolve(flag("workers") ?? "../workers")
+for (const dir of [www, portal, workers]) {
     if (!existsSync(dir)) {
-        console.error(`No checkout at ${dir}. Pass --www and --portal.`)
+        console.error(`No checkout at ${dir}. Pass --www, --workers and --portal.`)
         process.exit(1)
     }
 }
@@ -82,23 +85,25 @@ const blocked = [...blockedMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1])
 
 const runtimes = [
     ...read(www, "lib/plugins/sandbox-manager.ts").matchAll(/runtime:\s*['"]node(\d+)['"]/g),
-    ...read(www, "lib/sandbox.ts").matchAll(/runtime:\s*['"]node(\d+)['"]/g),
 ].map((m) => Number(m[1]))
 if (runtimes.length === 0) fail("no runtime: 'nodeNN' in the sandbox managers")
 const nodeMajor = Math.max(...runtimes)
-const baseImage = read(www, "workers/sandbox/Dockerfile")
+const baseImage = read(workers, "sandbox/Dockerfile")
 if (!/^FROM docker\.io\/cloudflare\/sandbox:/m.test(baseImage)) fail("the container is no longer built on cloudflare/sandbox; check its Node version by hand")
 
 const tiersModule = await import(pathToFileURL(join(www, "lib/plugins/sandbox-tiers.ts")).href)
 const tiers = tiersModule.SANDBOX_TIERS.map((t) => ({ id: t.id, label: t.label, vcpus: t.vcpus, memoryGb: t.memoryGb }))
+const defaultTier = tiersModule.DEFAULT_TIER ?? fail("no DEFAULT_TIER in sandbox-tiers.ts")
 const tiersSource = read(www, "lib/plugins/sandbox-tiers.ts")
 const retired = Object.fromEntries(
     [...(/const RETIRED[^=]*=\s*\{([^}]*)\}/.exec(tiersSource)?.[1] ?? "").matchAll(/(\w+):\s*"(\w+)"/g)].map((m) => [m[1], m[2]]),
 )
 
-const pluginTypes = read(www, "lib/plugin-types.ts")
-if (!/at most 128 KB/.test(pluginTypes)) fail("plugin-types.ts no longer says state values are at most 128 KB")
-if (!/must be at least 60/.test(pluginTypes)) fail("plugin-types.ts no longer says ttlSeconds must be at least 60")
+const stateStore = read(workers, "workflow-states/src/index.ts")
+const maxValueBytes = /const MAX_VALUE_BYTES = ([\d *]+);/.exec(stateStore)?.[1] ?? fail("no MAX_VALUE_BYTES in workflow-states/src/index.ts")
+const maxListKeys = Number(/const MAX_LIST_KEYS = (\d+);/.exec(stateStore)?.[1] ?? fail("no MAX_LIST_KEYS in workflow-states/src/index.ts"))
+const maxListValues = Number(/const MAX_LIST_VALUES = (\d+);/.exec(stateStore)?.[1] ?? fail("no MAX_LIST_VALUES in workflow-states/src/index.ts"))
+const minTtlSeconds = Number(/const MIN_TTL_SECONDS = (\d+);/.exec(stateStore)?.[1] ?? fail("no MIN_TTL_SECONDS in workflow-states/src/index.ts"))
 
 const storageRoute = read(www, "app/api/storage/route.ts")
 const signed = /Math\.min\(Math\.max\(Number\(body\.expiresIn\) \|\| (\d+), (\d+)\), (\d+)\)/.exec(storageRoute) ?? fail("no signedUrl clamp in app/api/storage/route.ts")
@@ -151,15 +156,22 @@ export const BLOCKED_GLOBAL_NAMES: ReadonlyArray<string> = ${json(blocked)}
 /** The machines a run can be given, smallest first. */
 export const SANDBOX_TIERS: ReadonlyArray<{ id: string; label: string; vcpus: number; memoryGb: number }> = ${json(tiers)}
 
+/** The machine a run gets when nobody chose one, and all a free account gets. */
+export const DEFAULT_TIER = ${JSON.stringify(defaultTier)}
+
 /** Tier names that are no longer offered, and the tier they now mean. */
 export const RETIRED_TIERS: Readonly<Record<string, string>> = ${json(retired)}
 
 /** Limits on \`context.state\`. */
 export const STATE_LIMITS = {
     /** One value, once encoded as JSON. */
-    maxValueBytes: 128 * 1024,
+    maxValueBytes: ${maxValueBytes.trim()},
     /** The shortest \`ttlSeconds\` the store accepts. */
-    minTtlSeconds: 60,
+    minTtlSeconds: ${minTtlSeconds},
+    /** The most keys one \`list\` answers with. */
+    maxListKeys: ${maxListKeys},
+    /** The most keys one \`list(prefix, { values: true })\` answers with. */
+    maxListValues: ${maxListValues},
 } as const
 
 /** How long a \`context.storage.signedUrl\` link may be valid, in seconds. */

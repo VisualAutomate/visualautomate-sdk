@@ -1241,6 +1241,12 @@ export const BLOCKED_GLOBAL_NAMES: ReadonlyArray<string> = [
 /** The machines a run can be given, smallest first. */
 export const SANDBOX_TIERS: ReadonlyArray<{ id: string; label: string; vcpus: number; memoryGb: number }> = [
     {
+        "id": "light",
+        "label": "Light",
+        "vcpus": 0.25,
+        "memoryGb": 1
+    },
+    {
         "id": "standard",
         "label": "Standard",
         "vcpus": 0.5,
@@ -1260,6 +1266,9 @@ export const SANDBOX_TIERS: ReadonlyArray<{ id: string; label: string; vcpus: nu
     }
 ]
 
+/** The machine a run gets when nobody chose one, and all a free account gets. */
+export const DEFAULT_TIER = "light"
+
 /** Tier names that are no longer offered, and the tier they now mean. */
 export const RETIRED_TIERS: Readonly<Record<string, string>> = {
     "max": "high"
@@ -1271,6 +1280,10 @@ export const STATE_LIMITS = {
     maxValueBytes: 128 * 1024,
     /** The shortest `ttlSeconds` the store accepts. */
     minTtlSeconds: 60,
+    /** The most keys one `list` answers with. */
+    maxListKeys: 1000,
+    /** The most keys one `list(prefix, { values: true })` answers with. */
+    maxListValues: 100,
 } as const
 
 /** How long a `context.storage.signedUrl` link may be valid, in seconds. */

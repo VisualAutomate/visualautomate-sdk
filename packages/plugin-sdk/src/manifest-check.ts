@@ -42,6 +42,32 @@ const BODY_TYPES = new Set(["json", "form", "multipart"])
 const PAGINATE_FROM = new Set(["response", "item", "page", "offset"])
 const MAX_ITEM_LIMIT = 1000
 const MAX_PAGES = 50
+const STATE_WRITE_OPS = new Set(["set", "delete", "increment", "setIfAbsent", "max", "append"])
+const STORAGE_READ_FIELDS: Record<string, string[]> = {
+    read: ["path", "format"],
+    info: ["path"],
+    list: ["folder", "extensions", "newestFirst", "limit"],
+    link: ["path", "minutes"],
+}
+const STORAGE_WRITE_FIELDS: Record<string, string[]> = {
+    save: ["path", "content", "format", "contentType", "optional", "as"],
+    delete: ["path", "paths", "as"],
+    download: ["url", "path", "contentType", "as"],
+}
+/** A step reads and writes a handful of values; more is a step that should be code. */
+const MAX_READS = 10
+const MAX_WRITES = 10
+const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const KEY_TEXT = /^[A-Za-z0-9._\-/]*$/
+const ONE_CONFIG = /^\{\{\s*config\.[A-Za-z0-9_.]+\s*\}\}$/
+const ANY_TOKEN = /\{\{\s*([^}|]+?)\s*(?:\|\s*[a-z0-9]+\s*)?\}\}/g
+const CURSOR = /\{\{\s*cursor\s*(\||\}\})/
+
+/**
+ * What the platform says when a module from the developer portal declares an
+ * `ai` block. Only VisualAutomate's own modules may spend a user's credits on AI.
+ */
+export const AI_IS_OURS = "Only VisualAutomate's own modules can use VisualAutomate AI, and this step is not one of them."
 const MAX_MEMORY_MB = 128
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -204,56 +230,313 @@ function checkAction(
     warnings: string[],
 ): void {
     const request = a.request
-    if (request !== undefined) {
-        if (!isObject(request)) {
-            errors.push("action.request must be an object.")
-            return
-        }
+    const hasRequest = isObject(request)
+    if (request !== undefined && !hasRequest) {
+        errors.push("action.request must be an object.")
+        return
+    }
+
+    // ─── Where it goes ──────────────────────────────────────────────────────
+    if (a.ai !== undefined) errors.push(`action.ai: ${AI_IS_OURS} Call a model's own API in action.request instead, with the user's key in a "secret" property.`)
+    if (a.wait !== undefined) {
+        checkWait(a.wait, errors)
+        if (hasRequest || a.connection !== undefined || a.baseUrl !== undefined) errors.push("action.wait cannot go with a request, a connection or a baseUrl: waiting is the whole step.")
+    }
+    if (a.baseUrl !== undefined && !hasRequest) errors.push("action.baseUrl needs a request: there is nothing to send to it.")
+    if (hasRequest) {
         const viaConnection = a.connection !== undefined
         const viaBaseUrl = a.baseUrl !== undefined
         if (viaConnection && viaBaseUrl) errors.push("action has both connection and baseUrl: a request goes as an account or to a named host, never both.")
-        if (!viaConnection && !viaBaseUrl) errors.push("action.request needs either connection (an account to act as) or baseUrl (the https:// host to call).")
+        if (!viaConnection && !viaBaseUrl) errors.push("action.request needs baseUrl, the https:// host to call.")
         if (viaConnection) checkConnectionName("action.connection", a.connection, typeOf, errors)
         if (viaBaseUrl) {
-            if (typeof a.baseUrl !== "string" || !/^https:\/\//i.test(a.baseUrl)) errors.push("action.baseUrl must start with https://.")
-            else if (/\{\{\s*input\./.test(a.baseUrl)) errors.push("action.baseUrl may read the step's fields ({{config.…}}) but never {{input.…}}: what an earlier step hands on must not decide where a key is sent.")
+            const problem = baseUrlProblem(a.baseUrl)
+            if (problem) errors.push(`action.baseUrl ${problem}`)
         }
-        const method = String(request.method ?? "GET").toUpperCase()
-        if (!METHODS.has(method)) errors.push(`action.request.method must be one of ${[...METHODS].join(", ")}.`)
-        if (!isRelativePath(request.path)) errors.push("action.request.path must be a path relative to the base URL, never a full URL.")
-        if (request.bodyType !== undefined && !BODY_TYPES.has(String(request.bodyType))) {
-            errors.push(`action.request.bodyType must be one of ${[...BODY_TYPES].join(", ")}.`)
-        }
-        if (request.body !== undefined && method === "GET") warnings.push("action.request has a body on a GET; most APIs ignore it.")
-        if (viaConnection && isObject(request.headers)) {
-            for (const header of Object.keys(request.headers)) {
-                if (header.toLowerCase() === "authorization") warnings.push("action.request sets Authorization while acting as an account; the platform adds the account's credential itself.")
-            }
-        }
+        checkRequest(request, viaBaseUrl, viaConnection, errors, warnings)
     }
+
+    // ─── Before and after ───────────────────────────────────────────────────
+    if (a.requires !== undefined) {
+        const rq = a.requires
+        if (!isObject(rq) || typeof rq.value !== "string" || !/\{\{[^}]+\}\}/.test(rq.value)) errors.push("action.requires.value must be a {{…}} the step cannot do without.")
+        else if (typeof rq.error !== "string" || !rq.error.trim() || rq.error.length > 300) errors.push("action.requires.error must say, in at most 300 characters, what is missing.")
+    }
+    if (a.failOnError !== undefined) {
+        if (typeof a.failOnError !== "boolean" && !(typeof a.failOnError === "string" && ONE_CONFIG.test(a.failOnError))) {
+            errors.push("action.failOnError must be true, false or exactly one {{config.…}}.")
+        } else if (!hasRequest) errors.push("action.failOnError needs a request: there is no answer to fail on.")
+    }
+    const stateWrites = a.state !== undefined ? checkState(a.state, errors) : 0
+    const storageWrites = a.storage !== undefined ? checkStorage(a.storage, errors, warnings) : 0
+
+    // ─── What it hands on ───────────────────────────────────────────────────
     if (a.outputs !== undefined && !isObject(a.outputs)) errors.push("action.outputs must be an object of name to value.")
-    if (a.outputs === undefined) warnings.push("action has no outputs: the step hands nothing on.")
+    const outputCount = isObject(a.outputs) ? Object.keys(a.outputs).length : 0
+    if (!hasRequest && a.ai === undefined && a.wait === undefined && outputCount === 0 && stateWrites === 0 && storageWrites === 0) {
+        errors.push("action needs a request, some outputs, or a state or storage write: this one does nothing.")
+    } else if (a.outputs === undefined) {
+        warnings.push("action has no outputs: the step hands nothing on.")
+    }
     for (const key of ["errorPath", "okPath", "okValue"] as const) {
-        if (a[key] !== undefined && typeof a[key] !== "string") errors.push(`action.${key} must be text.`)
+        if (a[key] !== undefined && (typeof a[key] !== "string" || (key !== "errorPath" && !a[key]))) errors.push(`action.${key} must be text.`)
     }
+    if (a.okValue !== undefined && a.okPath === undefined) errors.push("action.okValue needs an okPath to read.")
     if (a.items !== undefined) {
+        if (!hasRequest) errors.push("action.items needs a request: a list comes out of an answer.")
         if (!isObject(a.items) || typeof a.items.path !== "string") errors.push('action.items must be { "path": "…" }, with "" when the answer is the list itself.')
-        else if (a.items.limit !== undefined && (typeof a.items.limit !== "number" || a.items.limit < 1 || a.items.limit > MAX_ITEM_LIMIT)) {
-            errors.push(`action.items.limit must be a number from 1 to ${MAX_ITEM_LIMIT}.`)
+        else if (a.items.limit !== undefined && (!Number.isInteger(a.items.limit) || (a.items.limit as number) < 1 || (a.items.limit as number) > MAX_ITEM_LIMIT)) {
+            errors.push(`action.items.limit must be a whole number from 1 to ${MAX_ITEM_LIMIT}.`)
         }
     }
-    if (a.paginate !== undefined) {
-        if (!isObject(a.paginate) || !PAGINATE_FROM.has(String(a.paginate.from))) {
-            errors.push(`action.paginate.from must be one of ${[...PAGINATE_FROM].join(", ")}.`)
-        } else if (a.paginate.maxPages !== undefined && (typeof a.paginate.maxPages !== "number" || a.paginate.maxPages > MAX_PAGES)) {
-            errors.push(`action.paginate.maxPages must be at most ${MAX_PAGES}.`)
-        }
-        if (a.items === undefined) errors.push("action.paginate needs action.items: pages are pages of a list.")
-    }
-    const text = JSON.stringify({ baseUrl: a.baseUrl, request: a.request, outputs: a.outputs })
+    if (a.paginate !== undefined) checkPaginate(a.paginate, request, a.items !== undefined, errors)
+
+    const text = JSON.stringify({ baseUrl: a.baseUrl, request: a.request, outputs: a.outputs, requires: a.requires, state: a.state, storage: a.storage })
     for (const [, key] of text.matchAll(/\{\{\s*config\.([A-Za-z0-9_$]+)/g)) {
         if (!(key in properties)) warnings.push(`{{config.${key}}} names no property; it is always empty.`)
     }
+}
+
+/** Why a baseUrl is refused, or null. */
+function baseUrlProblem(value: unknown): string | null {
+    if (typeof value !== "string" || !value.trim()) return "must be a URL, like https://api.example.com/v1."
+    const text = value.trim()
+    for (const match of text.matchAll(ANY_TOKEN)) {
+        if (!match[1].trim().startsWith("config.")) {
+            return "may read the step's fields ({{config.…}}) but nothing else: what an earlier step hands on must not decide where a key is sent."
+        }
+    }
+    if (ONE_CONFIG.test(text)) return null
+    if (!/^https:\/\//i.test(text)) return "must start with https://."
+    if (/[?#]/.test(text.replace(ANY_TOKEN, "x"))) return "must not carry a query or a fragment: put those in the request."
+    return null
+}
+
+function checkRequest(
+    request: Record<string, unknown>,
+    viaBaseUrl: boolean,
+    viaConnection: boolean,
+    errors: string[],
+    warnings: string[],
+): void {
+    const path = request.path
+    if (typeof path !== "string" || (!path && !viaBaseUrl)) errors.push("action.request.path is required.")
+    else if (/^[a-z]+:\/\//i.test(path) || path.startsWith("//") || path.includes("..")) errors.push("action.request.path must be a path relative to the base URL, never a full URL.")
+
+    const chosenMethod = typeof request.method === "string" && request.method.includes("{{")
+    const method = chosenMethod ? String(request.method) : String(request.method ?? "GET").toUpperCase()
+    if (chosenMethod && !ONE_CONFIG.test(method)) errors.push("action.request.method must be a method, or exactly one {{config.…}} that holds one.")
+    else if (!chosenMethod && !METHODS.has(method)) errors.push(`action.request.method must be one of ${[...METHODS].join(", ")}.`)
+
+    if (typeof request.headers === "string" && !ONE_CONFIG.test(request.headers)) {
+        errors.push("action.request.headers must be an object of name to value, or exactly one {{config.…}} holding one.")
+    }
+    if (request.bodyType !== undefined && !BODY_TYPES.has(String(request.bodyType))) {
+        errors.push(`action.request.bodyType must be one of ${[...BODY_TYPES].join(", ")}.`)
+    }
+    if ((request.bodyType === "form" || request.bodyType === "multipart") && request.body !== undefined && !isObject(request.body)) {
+        errors.push(`action.request.body must be an object of fields when it is sent as ${request.bodyType}.`)
+    }
+    if (request.sign !== undefined) {
+        const sg = request.sign
+        if (!isObject(sg)) errors.push("action.request.sign must be an object: header, secret and an optional prefix.")
+        else {
+            if (typeof sg.header !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(sg.header)) errors.push("action.request.sign.header must be a header name.")
+            if (typeof sg.secret !== "string" || !ONE_CONFIG.test(sg.secret)) errors.push("action.request.sign.secret must be exactly one {{config.…}}: the user's own secret.")
+            if (sg.prefix !== undefined && (typeof sg.prefix !== "string" || sg.prefix.length > 32 || /[\r\n]/.test(sg.prefix))) {
+                errors.push("action.request.sign.prefix must be a short piece of text, like sha256=.")
+            }
+        }
+    }
+    if (request.body !== undefined && method === "GET") warnings.push("action.request has a body on a GET; most APIs ignore it.")
+    if (viaConnection && isObject(request.headers)) {
+        for (const header of Object.keys(request.headers)) {
+            if (header.toLowerCase() === "authorization") warnings.push("action.request sets Authorization while acting as an account; the platform adds the account's credential itself.")
+        }
+    }
+}
+
+function checkPaginate(pg: unknown, request: unknown, hasItems: boolean, errors: string[]): void {
+    if (!hasItems) errors.push("action.paginate needs action.items: pages are pages of a list.")
+    if (!isObject(pg)) {
+        errors.push("action.paginate must be an object.")
+        return
+    }
+    if (!PAGINATE_FROM.has(String(pg.from))) {
+        errors.push(`action.paginate.from must be one of ${[...PAGINATE_FROM].join(", ")}.`)
+        return
+    }
+    if ((pg.from === "response" || pg.from === "item") && (typeof pg.path !== "string" || !pg.path)) {
+        errors.push(`action.paginate.path must say where the next ${pg.from === "item" ? "item's value" : "value in the answer"} is.`)
+    }
+    if (pg.as !== undefined && pg.as !== "url" && pg.as !== "value") errors.push("action.paginate.as must be url or value.")
+    if (pg.as === "url" && pg.from !== "response") errors.push("action.paginate.as: url only means something for a link in the answer (from: response).")
+    if (pg.more !== undefined && (typeof pg.more !== "string" || !pg.more)) errors.push("action.paginate.more must be a path into the answer.")
+    if (pg.start !== undefined && !Number.isInteger(pg.start)) errors.push("action.paginate.start must be a whole number.")
+    if (pg.maxPages !== undefined && (!Number.isInteger(pg.maxPages) || (pg.maxPages as number) < 1 || (pg.maxPages as number) > MAX_PAGES)) {
+        errors.push(`action.paginate.maxPages must be a whole number from 1 to ${MAX_PAGES}.`)
+    }
+    if (pg.as !== "url" && !CURSOR.test(JSON.stringify(request ?? null))) {
+        errors.push("action.paginate needs {{cursor}} in the request, where the API wants the next position.")
+    }
+}
+
+function checkWait(raw: unknown, errors: string[]): void {
+    if (!isObject(raw)) {
+        errors.push("action.wait must be an object with seconds.")
+        return
+    }
+    for (const key of Object.keys(raw)) if (key !== "seconds") errors.push(`action.wait.${key} is not part of wait: only seconds.`)
+    const seconds = raw.seconds
+    if (typeof seconds === "number" ? !(Number.isFinite(seconds) && seconds >= 0) : typeof seconds !== "string" || !seconds.trim()) {
+        errors.push("action.wait.seconds must be a number of 0 or more, or a template.")
+    }
+}
+
+/** Why a state key or storage path is refused, or null. */
+function keyProblem(key: unknown, where: string, emptyAllowed = false): string | null {
+    if (typeof key !== "string" || (!emptyAllowed && !key.trim())) return `${where} must be a key.`
+    for (const match of key.matchAll(ANY_TOKEN)) {
+        const token = match[1].trim()
+        if (!token.startsWith("config.")) return `${where} may only use {{config.…}}: a key taken from {{${token}}} would let what a run is handed choose which key is used.`
+    }
+    if (!KEY_TEXT.test(key.replace(ANY_TOKEN, ""))) return `${where} may only contain letters, digits and . _ - / besides {{config.…}}.`
+    return null
+}
+
+/** Checks action.state; answers with how many writes it declares. */
+function checkState(raw: unknown, errors: string[]): number {
+    if (!isObject(raw)) {
+        errors.push("action.state must be an object with read, write or both.")
+        return 0
+    }
+    for (const part of Object.keys(raw)) if (part !== "read" && part !== "write") errors.push(`action.state.${part} is not part of state: read or write.`)
+    if (raw.read === undefined && raw.write === undefined) errors.push("action.state needs read, write or both.")
+    if (raw.read !== undefined) {
+        if (!isObject(raw.read)) errors.push("action.state.read must be an object of name to key.")
+        else {
+            const entries = Object.entries(raw.read)
+            if (entries.length > MAX_READS) errors.push(`action.state.read may read at most ${MAX_READS} values.`)
+            for (const [name, source] of entries) {
+                const where = `action.state.read.${name}`
+                if (!NAME.test(name)) errors.push(`action.state.read: "${name}" is not a name: letters, digits and _.`)
+                if (typeof source === "string") {
+                    const problem = keyProblem(source, where)
+                    if (problem) errors.push(problem)
+                } else if (!isObject(source) || typeof source.list !== "string" || Object.keys(source).some((k) => k !== "list" && k !== "values")) {
+                    errors.push(`${where} must be a key, or { "list": prefix }.`)
+                } else {
+                    if (source.values !== undefined && typeof source.values !== "boolean") errors.push(`${where}.values must be true or false.`)
+                    const problem = keyProblem(source.list, `${where}.list`, true)
+                    if (problem) errors.push(problem)
+                }
+            }
+        }
+    }
+    if (raw.write === undefined) return 0
+    if (!Array.isArray(raw.write)) {
+        errors.push("action.state.write must be a list of operations.")
+        return 0
+    }
+    if (raw.write.length > MAX_WRITES) errors.push(`action.state.write may do at most ${MAX_WRITES} operations.`)
+    raw.write.forEach((w, i) => {
+        const where = `action.state.write[${i}]`
+        if (!isObject(w)) {
+            errors.push(`${where} must be an object.`)
+            return
+        }
+        const op = String(w.op)
+        if (!STATE_WRITE_OPS.has(op)) {
+            errors.push(`${where}.op must be one of ${[...STATE_WRITE_OPS].join(", ")}.`)
+            return
+        }
+        if (w.keys !== undefined) {
+            if (op !== "delete") errors.push(`${where}.keys is only for delete.`)
+            else if (w.key !== undefined) errors.push(`${where}: a delete names key or keys, not both.`)
+            else if (typeof w.keys !== "string" || !ONE_CONFIG.test(w.keys.trim())) errors.push(`${where}.keys must be exactly one {{config.…}}: the list is the user's.`)
+        } else {
+            const problem = keyProblem(w.key, `${where}.key`)
+            if (problem) errors.push(problem)
+        }
+        const takesValue = op === "set" || op === "setIfAbsent" || op === "max" || op === "append"
+        if (takesValue && w.value === undefined) errors.push(`${where} needs a value to ${op}.`)
+        if (!takesValue && w.value !== undefined) errors.push(`${where}: ${op} takes no value.`)
+        if (w.by !== undefined && op !== "increment") errors.push(`${where}.by is only for increment.`)
+        if (w.maxItems !== undefined) {
+            if (op !== "append") errors.push(`${where}.maxItems is only for append.`)
+            else if (!Number.isInteger(w.maxItems) || (w.maxItems as number) < 1 || (w.maxItems as number) > 10_000) errors.push(`${where}.maxItems must be a whole number from 1 to 10000.`)
+        }
+        if (w.ttlSeconds !== undefined) {
+            if (op === "delete") errors.push(`${where}: a deleted key has nothing to expire.`)
+            else if (typeof w.ttlSeconds === "number" ? !(w.ttlSeconds >= 60) : typeof w.ttlSeconds !== "string") {
+                errors.push(`${where}.ttlSeconds must be at least 60, or a {{config.…}} that says how long.`)
+            }
+        }
+        if (w.as !== undefined && (typeof w.as !== "string" || !NAME.test(w.as))) errors.push(`${where}.as must be a name: letters, digits and _.`)
+    })
+    return raw.write.length
+}
+
+function storageSpecProblem(spec: unknown, where: string, fields: Record<string, string[]>): string | null {
+    if (!isObject(spec)) return `${where} must be an object.`
+    const allowed = fields[String(spec.op)]
+    if (!allowed) return `${where}.op must be one of ${Object.keys(fields).join(", ")}.`
+    for (const key of Object.keys(spec)) if (key !== "op" && !allowed.includes(key)) return `${where}.${key} is not something ${String(spec.op)} takes.`
+    if (spec.op === "list") {
+        if (spec.folder !== undefined) return keyProblem(spec.folder, `${where}.folder`, true)
+    } else if (spec.op === "delete") {
+        if ((spec.path === undefined) === (spec.paths === undefined)) return `${where}: a delete names path or paths, one of them.`
+        if (spec.path !== undefined) return keyProblem(spec.path, `${where}.path`)
+        if (typeof spec.paths !== "string" || !ONE_CONFIG.test(spec.paths.trim())) return `${where}.paths must be exactly one {{config.…}}: the list is the user's.`
+    } else if (spec.op === "download") {
+        if (spec.url === undefined) return `${where} needs a url to download.`
+        if (spec.path !== undefined) return keyProblem(spec.path, `${where}.path`, true)
+    } else {
+        const problem = keyProblem(spec.path, `${where}.path`)
+        if (problem) return problem
+    }
+    if (spec.op === "save" && spec.content === undefined) return `${where} needs content to save.`
+    if (spec.optional !== undefined && typeof spec.optional !== "boolean") return `${where}.optional must be true or false.`
+    if (spec.as !== undefined && (typeof spec.as !== "string" || !NAME.test(spec.as))) return `${where}.as must be a name: letters, digits and _.`
+    return null
+}
+
+/** Checks action.storage; answers with how many writes it declares. */
+function checkStorage(raw: unknown, errors: string[], warnings: string[]): number {
+    if (!isObject(raw)) {
+        errors.push("action.storage must be an object with read, write or both.")
+        return 0
+    }
+    for (const part of Object.keys(raw)) if (part !== "read" && part !== "write") errors.push(`action.storage.${part} is not part of storage: read or write.`)
+    if (raw.read === undefined && raw.write === undefined) errors.push("action.storage needs read, write or both.")
+    if (raw.read !== undefined) {
+        if (!isObject(raw.read)) errors.push("action.storage.read must be an object of name to operation.")
+        else {
+            const entries = Object.entries(raw.read)
+            if (entries.length > MAX_READS) errors.push(`action.storage.read may look at most ${MAX_READS} times.`)
+            for (const [name, spec] of entries) {
+                if (!NAME.test(name)) errors.push(`action.storage.read: "${name}" is not a name: letters, digits and _.`)
+                const problem = storageSpecProblem(spec, `action.storage.read.${name}`, STORAGE_READ_FIELDS)
+                if (problem) errors.push(problem)
+                if (isObject(spec) && spec.op === "link") {
+                    warnings.push(`action.storage.read.${name} makes a share link, which only VisualAutomate's own modules may: on the platform this step fails when it gets there.`)
+                }
+            }
+        }
+    }
+    let writes = 0
+    if (raw.write !== undefined) {
+        if (!Array.isArray(raw.write)) errors.push("action.storage.write must be a list of operations.")
+        else {
+            if (raw.write.length > MAX_WRITES) errors.push(`action.storage.write may do at most ${MAX_WRITES} operations.`)
+            raw.write.forEach((spec, i) => {
+                const problem = storageSpecProblem(spec, `action.storage.write[${i}]`, STORAGE_WRITE_FIELDS)
+                if (problem) errors.push(problem)
+            })
+            writes = raw.write.length
+        }
+    }
+    return writes
 }
 
 function checkTrigger(t: Record<string, unknown>, typeOf: (n: unknown) => unknown, errors: string[], warnings: string[]): void {

@@ -5,7 +5,7 @@
     "key": {
       "label": "Remember under",
       "type": "string",
-      "default": "seen-ids"
+      "default": "seen"
     }
   },
   "inputs": [
@@ -17,6 +17,7 @@
     "error"
   ],
   "outputFields": {
-    "id": "The item's id"
+    "id": "The item's id",
+    "total": "How many different items have come through"
   }
 }

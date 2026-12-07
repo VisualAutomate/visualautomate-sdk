@@ -255,14 +255,13 @@ const plugin: PluginModule = {
         const target = (config.target as string) || source.replace(/(\\.[^.]+)?$/, "-shouted$1")
         const written = await context.storage.put(target, upper, "text/plain")
 
-        // Remembered between runs. Useful for a cursor or a last-seen id; this
-        // one just counts.
-        const runs = ((await context.state.get("runs")) as number) ?? 0
-        await context.state.set("runs", runs + 1)
+        // Remembered between runs, and counted in one step so two runs at once
+        // both count. state.max keeps a cursor, state.setIfAbsent a seen id.
+        const runs = await context.state.increment("runs")
 
         return {
             output: "success",
-            data: { path: target, size: written.size, runs: runs + 1 },
+            data: { path: target, size: written.size, runs },
         }
     },
 }

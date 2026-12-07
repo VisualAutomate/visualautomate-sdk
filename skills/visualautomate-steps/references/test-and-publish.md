@@ -12,7 +12,7 @@ The CLI runs on Node 20 or newer; steps run on the platform's Node 24, which `vs
 | --- | --- |
 | `vsa test [<module>]` | The push check, here: the manifest is checked; a code step's code is checked with the upload's rules, loaded the way the runner loads it, and run. A declared step or a trigger is checked, not run |
 | `vsa test --docker` | The same, inside the sandbox image, on Node 24 |
-| `vsa dev [<module>]` | Runs in the sandbox image and again on every save. `--local` without Docker, `--tier standard\|boosted\|high` |
+| `vsa dev [<module>]` | Runs in the sandbox image and again on every save. `--local` without Docker, `--tier light\|standard\|boosted\|high` |
 | `vsa types` | Writes `visualautomate.d.ts` and `jsconfig.json` so `/** @type {PluginModule} */` gives completion |
 | `vsa add:property <type> <name> [description] [default]` | Adds a field to `manifest.json` and a value to the test file. `--required`, `--label`, `--options "A:a,B:b"`, `--provider <p>`, `--module <m>` |
 | `vsa init <name> --template blank\|http-request\|file` | A TypeScript playground (`plugin.ts`). Not the publishing shape |

@@ -149,50 +149,120 @@ export function createLocalState(seed: Record<string, unknown> = {}): {
         expiries.delete(key)
         return true
     }
+    // The store's own limits, so a value that is too big or a TTL that is too
+    // short fails here as it fails there.
+    const encode = (op: string, key: string, value: unknown): string => {
+        const encoded = JSON.stringify(value)
+        if (encoded === undefined) throw new Error(`state.${op}("${key}"): the value must be JSON-serialisable.`)
+        const bytes = new TextEncoder().encode(encoded).length
+        if (bytes > STATE_LIMITS.maxValueBytes) {
+            throw new Error(
+                `state.${op}("${key}"): the value is ${Math.ceil(bytes / 1024)} KB once encoded, and a value may be at most `
+                + `${STATE_LIMITS.maxValueBytes / 1024} KB. Put large data in storage and keep its path here.`,
+            )
+        }
+        return encoded
+    }
+    const checkTtl = (op: string, key: string, ttl: unknown) => {
+        if (ttl !== undefined && (typeof ttl !== "number" || ttl < STATE_LIMITS.minTtlSeconds)) {
+            throw new Error(`state.${op}("${key}"): ttlSeconds must be at least ${STATE_LIMITS.minTtlSeconds}.`)
+        }
+    }
+    const has = (key: string) => !expired(key) && values.has(key)
+    // A TTL resets the expiry; without one, set forgets it and the operations
+    // that change a value keep whatever expiry the key had, as the store does.
+    const write = (key: string, encoded: string, ttl: number | undefined, keepExpiry: boolean) => {
+        values.set(key, JSON.parse(encoded))
+        if (ttl !== undefined) expiries.set(key, Date.now() + ttl * 1000)
+        else if (!keepExpiry) expiries.delete(key)
+    }
+
     const state: PluginState = {
         async get(key) {
             // `null` for a key that was never set, matching the real one. A
             // plugin that treats `undefined` and `null` differently should find
             // out here rather than on somebody's canvas.
-            if (expired(key)) return null
-            return values.has(key) ? values.get(key) : null
+            return has(key) ? values.get(key) : null
         },
         async set(key, value, options) {
-            // The store's own limits, so a value that is too big or a TTL that is
-            // too short fails here as it fails there.
-            const encoded = JSON.stringify(value)
-            if (encoded === undefined) throw new Error(`state.set("${key}"): the value must be JSON-serialisable.`)
-            const bytes = new TextEncoder().encode(encoded).length
-            if (bytes > STATE_LIMITS.maxValueBytes) {
-                throw new Error(
-                    `state.set("${key}"): the value is ${Math.ceil(bytes / 1024)} KB once encoded, and a value may be at most `
-                    + `${STATE_LIMITS.maxValueBytes / 1024} KB. Put large data in storage and keep its path here.`,
-                )
-            }
-            const ttl = options?.ttlSeconds
-            if (ttl !== undefined && (typeof ttl !== "number" || ttl < STATE_LIMITS.minTtlSeconds)) {
-                throw new Error(`state.set("${key}"): ttlSeconds must be at least ${STATE_LIMITS.minTtlSeconds}.`)
-            }
-            values.set(key, JSON.parse(encoded))
-            if (ttl !== undefined) expiries.set(key, Date.now() + ttl * 1000)
-            else expiries.delete(key)
+            const encoded = encode("set", key, value)
+            checkTtl("set", key, options?.ttlSeconds)
+            write(key, encoded, options?.ttlSeconds, false)
         },
         async delete(key) {
             values.delete(key)
             expiries.delete(key)
         },
-        async list(prefix) {
-            const keys = [...values.keys()]
-                .filter((key) => !expired(key) && (!prefix || key.startsWith(prefix)))
-                .map((key) => {
-                    const at = expiries.get(key)
-                    return { key, expiresAt: at === undefined ? null : new Date(at).toISOString() }
-                })
-            return { keys, complete: true }
+        async list(prefix, options) {
+            const withValues = options?.values === true
+            const limit = withValues ? STATE_LIMITS.maxListValues : STATE_LIMITS.maxListKeys
+            const matching = [...values.keys()].filter((key) => !expired(key) && (!prefix || key.startsWith(prefix))).sort()
+            const keys = matching.slice(0, limit).map((key) => {
+                const at = expiries.get(key)
+                return {
+                    key,
+                    expiresAt: at === undefined ? null : new Date(at).toISOString(),
+                    ...(withValues ? { value: values.get(key) } : {}),
+                }
+            })
+            return { keys, complete: matching.length <= limit }
+        },
+        async increment(key, by = 1, options) {
+            checkTtl("increment", key, options?.ttlSeconds)
+            if (typeof by !== "number" || !Number.isFinite(by)) throw new Error(`state.increment("${key}"): by must be a number.`)
+            const current = has(key) ? values.get(key) : 0
+            if (typeof current !== "number" || !Number.isFinite(current)) throw new Error(`"${key}" does not hold a number`)
+            const next = current + by
+            if (!Number.isFinite(next)) throw new Error("The result is not a finite number")
+            write(key, JSON.stringify(next), options?.ttlSeconds, true)
+            return next
+        },
+        async setIfAbsent(key, value, options) {
+            const encoded = encode("setIfAbsent", key, value)
+            checkTtl("setIfAbsent", key, options?.ttlSeconds)
+            if (has(key)) return false
+            write(key, encoded, options?.ttlSeconds, false)
+            return true
+        },
+        async max(key, value, options) {
+            checkTtl("max", key, options?.ttlSeconds)
+            if (typeof value !== "number" && typeof value !== "string") throw new Error("max takes a number or a string")
+            if (has(key)) {
+                const stored = values.get(key)
+                if (typeof stored !== typeof value) throw new Error(`"${key}" holds a different type than the value given`)
+                if (value <= (stored as typeof value)) return stored as typeof value
+            }
+            write(key, JSON.stringify(value), options?.ttlSeconds, true)
+            return value
+        },
+        async append(key, item, options) {
+            checkTtl("append", key, options?.ttlSeconds)
+            const current = has(key) ? values.get(key) : []
+            if (!Array.isArray(current)) throw new Error(`"${key}" does not hold a list`)
+            let list = [...current, JSON.parse(encode("append", key, item))]
+            const maxItems = options?.maxItems
+            if (maxItems !== undefined && list.length > maxItems) list = list.slice(list.length - maxItems)
+            write(key, encode("append", key, list), options?.ttlSeconds, true)
+            return list.length
+        },
+        async update(key, fn, options) {
+            checkTtl("update", key, options?.ttlSeconds)
+            const before = has(key) ? values.get(key) : null
+            const next = await fn(before)
+            if (next === undefined) return before as never
+            write(key, encode("update", key, next), options?.ttlSeconds, false)
+            return next
         },
     }
     return { state, values }
 }
+
+/**
+ * What context.ai.run throws in a step built with this SDK, worded as the
+ * platform's runner words it.
+ */
+export const AI_REFUSED =
+    "context.ai.run is not available in this environment: VisualAutomate AI is only for VisualAutomate's own modules and your own Code step"
 
 /** What a helper says when it is asked for and was not provided. */
 function absent(name: string, what: string): never {
@@ -293,6 +363,12 @@ export async function simulate(
             ({
                 run: async () => absent("media", "It runs ffmpeg in a container of its own."),
             } as PluginMedia),
+        // As on the platform for a module from the developer portal.
+        ai: {
+            run: async () => {
+                throw new Error(AI_REFUSED)
+            },
+        },
     }
 
     const timeoutMs = options.timeoutMs ?? PUSH_CHECK.defaultTimeoutMs
