@@ -33,7 +33,7 @@ export interface ContextApiEntry {
 export const CONTEXT_API: ContextApiEntry[] = [
     { path: "input", kind: "variable", info: "What the steps before this one produced, keyed by step name." },
     { path: "config", kind: "variable", info: "The fields somebody filled in on the canvas." },
-    { path: "context", kind: "variable", info: "Everything about the run: ids, storage, state, media, connections." },
+    { path: "context", kind: "variable", info: "Everything about the run: ids, storage, state, media." },
 
     { path: "context.workflowId", kind: "property", info: "The workflow this run belongs to." },
     { path: "context.nodeId", kind: "property", info: "This step's id on the canvas." },
@@ -91,14 +91,44 @@ export const CONTEXT_API: ContextApiEntry[] = [
         path: "context.state.set",
         kind: "method",
         signature: "(key, value, { ttlSeconds }?) => Promise<void>",
-        info: "Remember something between runs — a cursor, a last-seen id, a counter.",
+        info: "Remember something between runs. To count, dedupe or move a cursor, use the one-step operations below.",
     },
     { path: "context.state.delete", kind: "method", signature: "(key) => Promise<void>", info: "Forget one key." },
     {
         path: "context.state.list",
         kind: "method",
-        signature: "(prefix?) => Promise<{ keys }>",
-        info: "Which keys this workflow has stored.",
+        signature: "(prefix?, { values }?) => Promise<{ keys, complete }>",
+        info: "Which keys this workflow has stored; with { values: true } each with its value (at most 100).",
+    },
+    {
+        path: "context.state.increment",
+        kind: "method",
+        signature: "(key, by?, { ttlSeconds }?) => Promise<number>",
+        info: "Add to a counter in one step and get the new total. Never set counts from 0.",
+    },
+    {
+        path: "context.state.setIfAbsent",
+        kind: "method",
+        signature: "(key, value, { ttlSeconds }?) => Promise<boolean>",
+        info: "Store only if the key is new. true when this call stored it — dedupe without a race.",
+    },
+    {
+        path: "context.state.max",
+        kind: "method",
+        signature: "(key, value, { ttlSeconds }?) => Promise<number | string>",
+        info: "Keep the larger of what is stored and value: a cursor that never moves back.",
+    },
+    {
+        path: "context.state.append",
+        kind: "method",
+        signature: "(key, item, { maxItems, ttlSeconds }?) => Promise<number>",
+        info: "Add an item to a list and get its length. maxItems drops the oldest.",
+    },
+    {
+        path: "context.state.update",
+        kind: "method",
+        signature: "(key, fn, { ttlSeconds }?) => Promise<unknown>",
+        info: "fn gets the current value and returns the new one; retried if another run wrote in between.",
     },
 
     {
@@ -121,6 +151,14 @@ export const CONTEXT_API: ContextApiEntry[] = [
         kind: "method",
         signature: "({ path, method?, query?, headers?, body? }) => Promise<{ ok, status, body }>",
         info: "A request to the provider, with the credential attached on the way past. Relative paths only — never a host, and there is no getToken().",
+    },
+
+    {
+        path: "context.ai.run",
+        kind: "method",
+        signature: "(task, options) => Promise<{ result, usage }>",
+        info: "VisualAutomate AI. Not for steps you build: it throws there. Call a model's API with fetch instead.",
+        conditional: "Only in VisualAutomate's own modules and a user's own Code step.",
     },
 
     { path: "module.exports.execute", kind: "method", signature: "(input, config, context) => ({ output, data })", info: "The entry point. Return which port to leave by and what to hand on." },

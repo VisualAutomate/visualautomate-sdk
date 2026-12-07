@@ -87,6 +87,45 @@ test("simulate runs a plugin with storage and state that behave", async () => {
     assert.equal(result.state.get("runs"), 3)
 })
 
+test("state's one-step operations behave as the platform's store does", async () => {
+    const result = await simulate(
+        {
+            async execute(input, config, context) {
+                const s = context.state
+                const counts = [await s.increment("runs"), await s.increment("runs", 5)]
+                const firstTime = [await s.setIfAbsent("seen/a", true), await s.setIfAbsent("seen/a", true)]
+                const cursor = [await s.max("cursor", 10), await s.max("cursor", 4), await s.max("cursor", 12)]
+                const lengths = [await s.append("ids", "x", { maxItems: 2 }), await s.append("ids", "y", { maxItems: 2 }), await s.append("ids", "z", { maxItems: 2 })]
+                const updated = await s.update("total", (n) => (n ?? 0) + 7)
+                const left = await s.update("total", () => undefined)
+                const listed = await s.list("seen/", { values: true })
+                const refused = []
+                for (const call of [() => s.increment("ids"), () => s.max("cursor", "a"), () => s.append("runs", 1)]) {
+                    await call().then(() => refused.push(false), () => refused.push(true))
+                }
+                return { output: "success", data: { counts, firstTime, cursor, lengths, updated, left, listed, refused } }
+            },
+        },
+    )
+    assert.equal(result.status, "success", result.error)
+    const d = result.output.data
+    assert.deepEqual(d.counts, [1, 6], "a key never set counts from 0")
+    assert.deepEqual(d.firstTime, [true, false])
+    assert.deepEqual(d.cursor, [10, 10, 12], "a cursor never moves back")
+    assert.deepEqual(d.lengths, [1, 2, 2])
+    assert.deepEqual(result.state.get("ids"), ["y", "z"], "maxItems drops the oldest")
+    assert.equal(d.updated, 7)
+    assert.equal(d.left, 7, "undefined from fn leaves the value")
+    assert.deepEqual(d.listed, { keys: [{ key: "seen/a", expiresAt: null, value: true }], complete: true })
+    assert.deepEqual(d.refused, [true, true, true], "a value of the wrong type is refused, not coerced")
+})
+
+test("context.ai throws in a step built with the SDK, as on the platform", async () => {
+    const result = await simulate({ execute: async (input, config, context) => context.ai.run("ask", { prompt: "hi" }) })
+    assert.equal(result.status, "error")
+    assert.match(result.error, /VisualAutomate AI is only for VisualAutomate's own modules/)
+})
+
 test("simulate says what a broken plugin did wrong", async () => {
     const noOutput = await simulate({ execute: async () => ({ data: {} }) })
     assert.equal(noOutput.status, "error")

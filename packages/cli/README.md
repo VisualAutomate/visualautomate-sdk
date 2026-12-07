@@ -30,6 +30,7 @@ plugin.json          name, version, description, category
 test.json            the input, config, storage and state `test` runs with
 visualautomate.d.ts  the types, written in rather than installed
 tsconfig.json        so your editor type-checks it
+README.md            how to run, test and publish it
 AGENTS.md, CLAUDE.md the platform's rules, for an AI assistant working here
 ```
 
@@ -112,10 +113,11 @@ The developer portal's check on a push, run here. In order:
 
 0. **The manifest.** The rules the portal is known to refuse, and warnings for
    what it would drop: an `auth` that names a host, a `baseUrl` that is not
-   `https://`, a request path that is a full URL. And anything that would act as
-   a connected account -- a `connection` property, `optionsFrom`,
-   `action.connection`, a `trigger`, `auth.provider` -- which only VisualAutomate's
-   own apps may do. A declared step (an `action` block) stops here, checked: the
+   `https://`, a request path that is a full URL, a `state` or `storage` key
+   taken from `{{input}}`, a `paginate` without `{{cursor}}`. And anything only
+   VisualAutomate's own apps may do: act as a connected account (a `connection`
+   property, `optionsFrom`, `action.connection`, a `trigger`, `auth.provider`) or
+   use VisualAutomate AI (`action.ai`). A declared step (an `action` block) stops here, checked: the
    platform does not run it on a push either. A declared step is published from the portal, not GitHub: New
    module → Call an API, paste its manifest.json, Test the call, publish.
 1. **The platform's code checks.** The same rules the upload applies: only
@@ -132,8 +134,9 @@ The developer portal's check on a push, run here. In order:
    `structuredClone`, and a `console` with `log`, `error`, `warn` and `info`. A
    step that leans on something Node has and the platform does not fails here.
 4. **A context that behaves.** `storage` and `state` are real, in memory, with
-   the store's limits (a value at most 128 KB, `ttlSeconds` at least 60), and
-   the result shows what the step left behind:
+   the store's limits (a value at most 128 KB, `ttlSeconds` at least 60) and its
+   one-step operations (`increment`, `setIfAbsent`, `max`, `append`, `update`),
+   and the result shows what the step left behind:
 
 ```
 ✓ passed  success, 3ms
@@ -149,9 +152,7 @@ it names none): the same verdict as the GitHub check.
 
 **Publishing needs a run on success.** The portal publishes only code whose push
 test came back on `success`. A test that expects `error` passes, and `vsa test`
-says it does not count. For a step that acts as an account, name one of your
-connected accounts in the test file's `config`, under the property's name: the
-push check then acts as it. The module's page on the portal lists the ids.
+says it does not count.
 
 `vsa test` runs on this machine's Node and says so when that is not the
 platform's (Node 24); `vsa test --docker` and `vsa dev` run on the platform's.
@@ -201,8 +202,9 @@ runs them all. Ctrl+C stops it.
 
 `context.media` is **not** simulated: it is an ffmpeg container, and pretending
 to be one would produce a plugin that passes here and fails on a canvas. It fails
-with a sentence saying so. There is no `context.connections` for your steps: only
-VisualAutomate's own apps act as a connected account.
+with a sentence saying so. There is no `context.connections` for your steps, and
+`context.ai.run` throws: only VisualAutomate's own apps act as a connected account
+or use VisualAutomate AI. Call an API with `fetch` and the user's key.
 
 `visualautomate.test.json` (or `test.json`, or `--input <file>`) seeds the run:
 
@@ -262,9 +264,9 @@ Your plugin runs inside the plugin sandbox image,
 
 - Node 24, the version the platform runs plugins on, with every allowed npm
   package installed at the platform's versions — no `npm install` needed;
-- the CPU and memory of the platform's machine: `standard` (½ vCPU, 4 GB, the
-  default), `boosted` (1 vCPU, 6 GB) or `high` (2 vCPU, 8 GB). `max` is no longer
-  offered and runs as `high`, as on the platform;
+- the CPU and memory of the platform's machine: `light` (¼ vCPU, 1 GB, the
+  default, as on the platform), `standard` (½ vCPU, 4 GB), `boosted` (1 vCPU,
+  6 GB) or `high` (2 vCPU, 8 GB). `max` is no longer offered and runs as `high`;
 - no Linux capabilities, a read-only filesystem apart from your project and a
   small `/tmp`, and nothing else from your machine.
 

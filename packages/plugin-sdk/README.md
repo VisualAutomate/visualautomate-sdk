@@ -39,8 +39,9 @@ in your manifest. `data` is what the next steps read.
 | | |
 |---|---|
 | `storage` | the account's files — `put`, `get`, `delete`, `list`, `head`, `signedUrl`, `shareUrl`, `download` |
-| `state` | values that outlive one run, scoped to the workflow — `get`, `set` (at most 128 KB, `ttlSeconds` at least 60), `delete`, `list` (`{ keys: [{ key, expiresAt }], complete }`) |
+| `state` | values that outlive one run, scoped to the workflow — `get`, `set` (at most 128 KB, `ttlSeconds` at least 60), `delete`, `list(prefix?, { values? })`, and the one-step operations `increment`, `setIfAbsent`, `max`, `append` and `update`, which stay correct when two runs overlap |
 | `media` | ffmpeg, by operation name. Absent when the server has no sandbox configured |
+| `ai` | VisualAutomate AI. Not for steps you build: `context.ai.run` throws there, as on the platform. Call a model's own API with `fetch` |
 | `workflowId`, `nodeId`, `userId`, `executionId`, `startedAt`, `secrets` | about the run |
 
 There is no connected account for your steps: only VisualAutomate's own apps act
@@ -69,7 +70,8 @@ result.state         // what state holds now
 Storage and state are real, in memory, with the same edge cases and limits the
 platform's have — `get` on a missing key is `null`, `put` takes a string or bytes,
 `list` is prefix-filtered, a state value over 128 KB or a `ttlSeconds` under 60 is
-refused, and an expired value reads as `null`.
+refused, an expired value reads as `null`, and `increment`, `max` and `append`
+refuse a stored value of the wrong type.
 
 `media` is not simulated: `context.media` fails with a sentence saying so. Stub
 `fetch` to test the code around an API call; asserting on what your plugin
@@ -130,12 +132,14 @@ check.warnings  // what it would drop or regret
 ```
 
 The SDK's own reading of the rules the portal enforces, for code steps and
-declared steps (`action`), and the refusal of anything that would act as a
-connected account (`accountUseIn` lists each way in); the portal's word is final.
+declared steps (`action`, with its `state`, `storage`, `wait`, `requires` and
+`sign`), and the refusal of anything that would act as a connected account
+(`accountUseIn` lists each way in) or use VisualAutomate AI (`AI_IS_OURS`). The
+portal's word is final.
 
 ## The platform's facts
 
 `PLATFORM_NODE_MAJOR`, `PROVIDED_GLOBALS`, `BLOCKED_GLOBAL_NAMES`,
-`SANDBOX_TIERS`, `RETIRED_TIERS`, `STATE_LIMITS`, `SIGNED_URL_SECONDS`,
+`SANDBOX_TIERS`, `DEFAULT_TIER`, `RETIRED_TIERS`, `STATE_LIMITS`, `SIGNED_URL_SECONDS`,
 `MAX_CODE_LENGTH`, `SANDBOX_OVERRIDES` and `PUSH_CHECK` (the portal's default
 `expectOutput` and time limits) are exported, generated from the platform.

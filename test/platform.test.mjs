@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url"
 
 import {
     ACCOUNTS_ARE_OURS,
+    AI_IS_OURS,
     BLOCKED_GLOBAL_NAMES,
     MAX_CODE_LENGTH,
     PLATFORM_NODE_MAJOR,
@@ -193,7 +194,7 @@ test("checkManifest refuses what the portal refuses and warns about what it drop
     const cases = [
         [{ auth: { type: "oauth2", baseUrl: "https://x" } }, true, /may not name a host/],
         [{ auth: { type: "api_key" } }, true, /auth\.type "api_key" needs a provider/],
-        [{ action: { baseUrl: "https://{{input.host}}", request: { path: "y" }, outputs: {} } }, false, /never \{\{input/],
+        [{ action: { baseUrl: "https://{{input.host}}", request: { path: "y" }, outputs: {} } }, false, /nothing else: what an earlier step hands on/],
         [{ action: { baseUrl: "https://x", request: { path: "https://evil.example/y" }, outputs: {} } }, false, /relative/],
         [{ action: { baseUrl: "https://x", request: { path: "y" }, outputs: {} } }, true, /both an action block and code/],
         [{}, false, /nothing to run/],
@@ -213,6 +214,55 @@ test("checkManifest refuses what the portal refuses and warns about what it drop
     assert.equal(warned.ok, true, warned.errors.join("; "))
     const said = warned.warnings.join("\n")
     for (const words of [/"extra" is not something/, /no options and no optionsFrom/, /cut to 60000/]) assert.match(said, words)
+})
+
+test("checkManifest knows the declared vocabulary: state, storage, wait, requires, signing", () => {
+    const properties = {
+        apiKey: { label: "API key", type: "secret" },
+        method: { label: "Method", type: "select", options: [{ label: "GET", value: "GET" }] },
+        signingSecret: { label: "Signing secret", type: "secret" },
+        notify: { label: "Fail on error", type: "boolean" },
+    }
+    const ok = (action) => {
+        const check = checkManifest({ properties, outputs: ["success", "error"], action }, false)
+        assert.deepEqual(check.errors, [], JSON.stringify(action))
+        return check
+    }
+    ok({
+        baseUrl: "https://api.example.com",
+        requires: { value: "{{input.id}}", error: "Nothing to send yet." },
+        failOnError: "{{config.notify}}",
+        request: { method: "{{config.method}}", path: "items/{{input.id}}", sign: { header: "X-Signature", secret: "{{config.signingSecret}}", prefix: "sha256=" } },
+        state: {
+            read: { cursor: "cursor", seen: { list: "seen/", values: true } },
+            write: [{ op: "max", key: "cursor", value: "{{response.next}}" }, { op: "increment", key: "calls", as: "calls" }],
+        },
+        storage: { write: [{ op: "save", path: "last.json", content: "{{response}}", format: "json" }] },
+        outputs: { calls: "{{state.calls}}" },
+    })
+    // Neither a request nor outputs, only a write, is a step that does something.
+    ok({ state: { write: [{ op: "set", key: "last", value: "{{input.id}}" }] } })
+    ok({ wait: { seconds: 30 }, outputs: { waited: "{{response.waitedSeconds}}" } })
+
+    const refused = [
+        [{ ai: { task: "ask", options: { prompt: "hi" } }, outputs: { a: "{{response.text}}" } }, /Only VisualAutomate's own modules can use VisualAutomate AI/],
+        [{ state: { write: [{ op: "set", key: "seen/{{input.id}}", value: true }] } }, /may only use \{\{config/],
+        [{ state: { write: [{ op: "rename", key: "a" }] } }, /op must be one of/],
+        [{ state: { write: [{ op: "increment", key: "a", value: 1 }] } }, /increment takes no value/],
+        [{ storage: { write: [{ op: "save", path: "{{response.name}}", content: "x" }] } }, /may only use \{\{config/],
+        [{ wait: { seconds: 5 }, baseUrl: "https://x", request: { path: "y" } }, /waiting is the whole step/],
+        [{ baseUrl: "https://x", request: { path: "y", method: "{{input.method}}" }, outputs: {} }, /exactly one \{\{config/],
+        [{ baseUrl: "https://x", request: { path: "y", sign: { header: "X-Sig", secret: "{{input.key}}" } }, outputs: {} }, /sign\.secret must be exactly one/],
+        [{ baseUrl: "https://x", request: { path: "y" }, items: { path: "data" }, paginate: { from: "page" }, outputs: {} }, /needs \{\{cursor\}\}/],
+        [{ okValue: "OK", baseUrl: "https://x", request: { path: "y" }, outputs: {} }, /okValue needs an okPath/],
+        [{ outputs: {} }, /this one does nothing/],
+    ]
+    for (const [action, error] of refused) {
+        const check = checkManifest({ properties, outputs: ["success"], action }, false)
+        assert.equal(check.ok, false, JSON.stringify(action))
+        assert.match(check.errors.join("\n"), error)
+    }
+    assert.equal(AI_IS_OURS, "Only VisualAutomate's own modules can use VisualAutomate AI, and this step is not one of them.")
 })
 
 test("checkManifest refuses every way a step would act as a connected account", () => {

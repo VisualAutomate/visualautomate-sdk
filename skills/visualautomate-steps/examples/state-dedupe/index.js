@@ -6,17 +6,16 @@ module.exports = {
       return { output: "error", data: { reason: "input.id is missing" } };
     }
 
-    const key = config.key || "seen-ids";
-    // Values are JSON and at most 128 KB, so keep a bounded list rather than everything ever seen.
-    const seen = (await context.state.get(key)) ?? [];
-    if (seen.includes(id)) return { output: "duplicate", data: { id } };
+    const prefix = config.key || "seen";
+    // Checked and stored in one step, so two runs that see the same id at the
+    // same moment cannot both get through. A get followed by a set could.
+    // Forgotten after 30 days, so the workflow's state does not grow forever.
+    const isNew = await context.state.setIfAbsent(`${prefix}/${id}`, true, { ttlSeconds: 30 * 24 * 3600 });
+    if (!isNew) return { output: "duplicate", data: { id } };
 
-    seen.push(id);
-    await context.state.set(key, seen.slice(-500));
+    // Counted in one step as well: the new total comes back.
+    const total = await context.state.increment(`${prefix}-count`);
 
-    // A value that expires on its own: a lock for five minutes (the minimum is 60 seconds).
-    await context.state.set(`lock:${id}`, true, { ttlSeconds: 300 });
-
-    return { output: "new", data: { id } };
+    return { output: "new", data: { id, total } };
   },
 };

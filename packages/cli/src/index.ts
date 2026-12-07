@@ -33,6 +33,7 @@ import {
     checkManifest,
     executeOf,
     loadPluginCode,
+    DEFAULT_TIER,
     PLATFORM_NODE_MAJOR,
     PUSH_CHECK,
     sandboxRequire,
@@ -730,7 +731,7 @@ async function cmdDev(args: string[], flags: Flags): Promise<void> {
         inSandbox ? runTargetsInDocker(chosen, targets, flags) : runTargets(chosen, flags)
 
     header()
-    ok(dim(inSandbox ? `in ${imageFor(flags)}, tier ${flags.tier || "standard"}` : "on this machine, not in the sandbox"))
+    ok(dim(inSandbox ? `in ${imageFor(flags)}, tier ${flags.tier || DEFAULT_TIER}` : "on this machine, not in the sandbox"))
     sayWhatRuns(targets, Boolean(picked))
     if (typesWritten.length > 0) ok(dim(`Wrote ${typesWritten.join(" and ")} — your editor now knows what context is`))
     await run(targets)

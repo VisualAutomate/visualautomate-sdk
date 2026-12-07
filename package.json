@@ -14,7 +14,7 @@
     "pack:check": "npm run build && npm pack --dry-run --workspaces",
     "release": "npm run typecheck && npm test && npm publish --workspaces --access public",
     "skill:sync": "npm run build && node scripts/sync-skill.mjs",
-    "platform:sync": "node --experimental-strip-types scripts/sync-platform.mjs --www ../www.visualautomate.com --portal ../developers.visualautomate.com"
+    "platform:sync": "node --experimental-strip-types scripts/sync-platform.mjs --www ../www.visualautomate.com --workers ../workers --portal ../developers.visualautomate.com"
   },
   "engines": {
     "node": ">=20"

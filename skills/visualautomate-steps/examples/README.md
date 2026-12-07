@@ -8,7 +8,7 @@ Every code example passes the platform's code check, and the ones that need no n
 | --- | --- | --- |
 | `hello-world/` | code | The smallest working step: one property, success and error ports |
 | `branching-outputs/` | code | More than two ports, so a workflow can branch per result |
-| `state-dedupe/` | code | `context.state`: let each item through once, a short lock with `ttlSeconds` |
+| `state-dedupe/` | code | `context.state`: let each item through once with `setIfAbsent`, count with `increment` |
 | `storage-files/` | code | `context.storage`: write, read, list, and a signed link |
 | `storage-paths-media/` | code | `path`/`paths` properties and `context.media` to trim a video |
 | `http-request/` | code | `fetch` with a select, a number and a JSON field; failures by the error port |

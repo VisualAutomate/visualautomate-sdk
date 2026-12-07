@@ -101,4 +101,4 @@ So: no `import` (not even `import type`, or the word "import" followed by a spac
 | `ttlSeconds` on a state value | at least 60 | |
 | A loop the user puts the step in | | 200 items |
 
-Machine tiers (`vsa dev --tier`), the first being the default: <!-- tiers:start -->`standard` 0.5 vCPU and 4 GB, `boosted` 1 vCPU and 6 GB, `high` 2 vCPU and 8 GB<!-- tiers:end -->.
+Machine tiers (`vsa dev --tier`), the first being the default: <!-- tiers:start -->`light` 0.25 vCPU and 1 GB, `standard` 0.5 vCPU and 4 GB, `boosted` 1 vCPU and 6 GB, `high` 2 vCPU and 8 GB<!-- tiers:end -->.
