@@ -74,7 +74,7 @@ A string that is exactly one token keeps its type (`"{{config.isHtml}}"` sends a
 
 **Empty values:** a field of `query`, `headers`, `body` or `outputs` that resolves to nothing (`""`, `null`, missing, an empty list) is left out, so a field the user left blank is not sent. Dotted paths try a key containing dots first, so `{{response.@odata.nextLink}}` works.
 
-Filters after a bar: `list` (value or comma-separated text to a list), `length`, `first`, `last`, `upper`, `lower`, `trim`, `number`, `json` (to text), `parse` (text that reads as JSON to what it means), `base64`, `exists` (true unless missing or `null`), `keys` (an object's keys), `range` (the numbers 1 to n, at most 1000).
+Filters after a bar: `list` (value or comma-separated text to a list), `length`, `first`, `last`, `upper`, `lower`, `trim`, `number`, `json` (to text), `parse` (text that reads as JSON to what it means), `base64`, `urlencode` (for a value inside a URL the step builds itself, e.g. `"https://x/c.mp4?token={{response.token | urlencode}}"`; a request's `query` is encoded already), `exists` (true unless missing or `null`), `keys` (an object's keys), `range` (the numbers 1 to n, at most 1000).
 
 Operators: `{ "$map": "<list token>", "to": <template using {{item}}> }` builds one entry per item; `{ "$if": "<token>", "then": a, "else": b }` picks by truthiness, or with `"equals": "html"` by comparing as text. In `outputs`, `"$merge": "{{response}}"` hands on an object's fields as they are, next to the named outputs (which win).
 
